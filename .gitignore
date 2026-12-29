@@ -1,0 +1,14 @@
+# Personal device dumps, calibration, and proprietary firmware binaries
+dump_*/
+*calibration*.bin
+*bootloader*.bin
+*internal_flash*.bin
+*external_spi*.bin
+*drive3*.bin
+APP_2C53T_*.bin
+device_info.json
+
+# Python / OS artifacts
+__pycache__/
+*.pyc
+.DS_Store
