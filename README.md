@@ -45,8 +45,7 @@ Used on **Settings → About** and as the animated falling-dot boot logo:
 
 | Path | Description |
 |---|---|
-| `firmware/APP_2C53T_V1.4.19_BOYNIRSI.bin` | Prebuilt `v1.4.19` Boynirsi firmware with **`Settings → Theme`** (`Boykisser` / `Default`) and the **Continuity restore fix**. |
-| `firmware/boynirsi_v1.4.19.patch` & `firmware/src/` | Complete Thumb-2 assembly diff and modified source files (`theme.s`, `meter_link_39.s`, `usb_remote.s`, `settings_record.s`, etc.) plus full `LICENSE`. |
+| `firmware/boynirsi_v1.4.19.patch` & `firmware/src/` | Complete Thumb-2 assembly diff and modified source files (`theme.s`, `meter_link_39.s`, `usb_remote.s`, `settings_record.s`, etc.) plus full `LICENSE` for building `APP_2C53T.bin` on top of `zombu4` `v1.4.19`. |
 | `ui/` | **52 modified baseline 4:4:4 JPEGs** (`36.jpg`, `43..54.jpg`, `87.jpg`, `162..167.jpg`, `168..199.jpg`): 4 Mauzymice-style Boykisser engineer poses × 8 animated main-menu frames, custom *USB Sharing* screen (`87.jpg`), and 6-frame animated Boykisser charging screen (`162..167.jpg`). |
 | `boot/LOGO2C53T.jpg` | Full-screen `320×240` cyber-HUD boot splash (`2:/LOGO/LOGO2C53T.jpg`, shown when `Theme = Boykisser`). |
 | `boot/logo_boynirsi.bin` | `3395`-byte `194×35` 4bpp `BOYNIRSi` bitmap embedded in the firmware alongside the original `FU**NIRSi` bitmap. |
@@ -81,9 +80,10 @@ python3 scripts/fnirsi_tool.py backup ./my_2c53t_backup
 ```
 This saves a double-verified dump of your factory bootloader, unique factory calibration page (`0x08006000`), full 1 MB internal flash, all `3:/System file/*` images, and the full 16 MB external SPI flash. **Keep this backup private — never commit it to a public repo.**
 
-### 2. Flash the Boynirsi Firmware
+### 2. Build & Flash the Boynirsi Firmware
+Build `build/APP_2C53T.bin` (see **Building from Source** below), then:
 1. Power off the meter, hold **MENU** and press **Power** while connected via USB (`IAP` drive appears).
-2. Copy `firmware/APP_2C53T_V1.4.19_BOYNIRSI.bin` to the `IAP` drive as `APP_2C53T.bin` and run `sync` (on Linux) / wait for the meter to finish flashing.
+2. Copy `build/APP_2C53T.bin` to the `IAP` drive as `APP_2C53T.bin` and run `sync` (on Linux) / wait for the meter to finish flashing.
 3. Power on the meter in normal mode.
 
 ### 3. Install Both Themes (`Default` + `Boykisser`) & Boot Splash
