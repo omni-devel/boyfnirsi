@@ -1,0 +1,1139 @@
+diff -ruN '--exclude=build' '--exclude=assets' src_v1.4.19/link.ld src_boynirsi/link.ld
+--- src_v1.4.19/link.ld	2026-12-25 18:52:20.000000000 +0300
++++ src_boynirsi/link.ld	2026-12-30 23:44:23.395153558 +0300
+@@ -1,3 +1,4 @@
++/* Modified in boyfnirsi (2026-12-30): added KEEP(*(.text.theme)) in .text_added. */
+ /* link.ld - memory layout of the FNIRSI 2C53T application.
+  * Below 0x08007000 are the bootloader and the settings / calibration page at 0x08006000; this image
+  * starts at 0x08007000 and never covers them.  RAM addresses are absolute in the code
+@@ -554,6 +555,7 @@
+     KEEP(*(.text.settings_record))                                 /* settings record 0x130..0x13F, src/settings_record.s */
+     KEEP(*(.text.grid))                                            /* grid brightness, src/grid.s */
+     KEEP(*(.text.charge_screen))                                   /* charging screen-off, src/charge_screen.s */
++    KEEP(*(.text.theme))                                           /* Boykisser / Default theme selector, src/theme.s */
+     KEEP(*(.rodata.boot_install))                                  /* starter and slot images */
+     app_image_end = .;
+   } > FLASH
+diff -ruN '--exclude=build' '--exclude=assets' src_v1.4.19/Makefile src_boynirsi/Makefile
+--- src_v1.4.19/Makefile	2026-12-25 18:52:20.000000000 +0300
++++ src_boynirsi/Makefile	2026-12-30 23:44:23.394608345 +0300
+@@ -1,3 +1,4 @@
++# Modified in boyfnirsi (2026-12-30): added build/theme.o dependency on assets/pictures/logo_boynirsi.bin.
+ # Build the FNIRSI 2C53T application image (GNU Arm Embedded toolchain: arm-none-eabi-as / ld / objcopy).
+ #   make        -> build/APP_2C53T.bin, this rewrite (About shows the version in
+ #                  src/parts/draw_page_by_selector_nibble_p2.inc); builds the starter and the bootloader
+@@ -17,8 +18,9 @@
+ build/%.o: src/%.s $(INC) | build
+ 	$(AS) $(ASFLAGS) -o $@ $<
+ 
+-# binary assets included by src/rodata.s (.incbin)
++# binary assets included by src/rodata.s and src/theme.s (.incbin)
+ build/rodata.o: $(wildcard assets/*.bin assets/fonts/*.bin assets/pictures/*.bin assets/tables/*.bin assets/vendor_kept/*.bin)
++build/theme.o: assets/pictures/logo_boynirsi.bin
+ 
+ # images embedded by src/boot_install.s (its object is rebuilt whenever a sub-make ran)
+ IMAGES := starter/build/STARTER.bin \
+diff -ruN '--exclude=build' '--exclude=assets' src_v1.4.19/src/boot_install.s src_boynirsi/src/boot_install.s
+--- src_v1.4.19/src/boot_install.s	2026-12-25 18:52:20.000000000 +0300
++++ src_boynirsi/src/boot_install.s	2026-12-30 23:44:23.414313264 +0300
+@@ -1,3 +1,4 @@
++@ Modified in boyfnirsi (2026-12-30): Boykisser/Default theme selector & DMM Continuity restore fix.
+ @ boot_install.s - the start-up hook of this rewrite and the installer of the two-part bootloader
+ @ (BOOTLOADER_DESIGN.md revision 2, section 6).  Part of the FNIRSI 2C53T firmware rewrite
+ @ (hand-written Thumb-2 assembly).
+@@ -100,7 +101,7 @@
+ 	bl	free_units_of_32_bytes
+ .Lhook_done:
+ 	pop	{r0, r1, r2, r3, r4, lr}
+-	b.w	file_open		@ the original call, arguments unchanged
++	b.w	theme_boot_logo_open	@ boyfnirsi: opens LOGO2C53T.jpg in Boykisser theme, skips in Default theme
+ 
+ @ ----------------------------------------------------------------------------
+ @ charge_screen_or_skip - replaces the format_to_buffer_080073b4 call in system_bring_up's start-up
+diff -ruN '--exclude=build' '--exclude=assets' src_v1.4.19/src/image_22.s src_boynirsi/src/image_22.s
+--- src_v1.4.19/src/image_22.s	2026-12-25 18:52:20.000000000 +0300
++++ src_boynirsi/src/image_22.s	2026-12-30 23:44:23.415154980 +0300
+@@ -1,3 +1,4 @@
++@ Modified in boyfnirsi (2026-12-30): Boykisser/Default theme selector & DMM Continuity restore fix.
+ @ image_22.s - decode_image_file_with_offset and image_rect_callback (image decoding to the display).
+ @ Part of the FNIRSI 2C53T firmware rewrite (hand-written Thumb-2 assembly).
+ 	.syntax unified
+@@ -45,7 +46,7 @@
+ 	mov r1, r4
+ 	movs r2, #1
+ 	mov r9, r0
+-	bl file_open
++	bl theme_file_open		@ boyfnirsi: checks 3:/System file/<N+300>.jpg when V2_THEME == 0
+ 	cbz r0, .L08039ffe
+ .L08039f9c:
+ 	movw r4, #0x1070
+diff -ruN '--exclude=build' '--exclude=assets' src_v1.4.19/src/meter_link_39.s src_boynirsi/src/meter_link_39.s
+--- src_v1.4.19/src/meter_link_39.s	2026-12-25 18:52:20.000000000 +0300
++++ src_boynirsi/src/meter_link_39.s	2026-12-30 23:41:56.818943018 +0300
+@@ -1,10 +1,13 @@
+ @ meter_link_39.s - byte-wise frame receiver/transmitter for the I/O block at 0x40004400, the digit-code lookup and the frame-decoding task body
+ @ Part of the FNIRSI 2C53T firmware rewrite (hand-written Thumb-2 assembly).
++@ Modified in boyfnirsi (2026-12-30): record SD7502 10-byte command ACK (V2_DMM_ACK) and pace/retry dvom_TX frames in fn_0803e3f4 so multi-step mode restore (e.g. Continuity) never drops frames.
+ 	.syntax unified
+ 	.arch armv7e-m
+ 	.fpu fpv4-sp-d16
+ 	.thumb
+ 
++	.include "src/parts/reserved_ram.inc"
++
+ @ ----------------------------------------------------------------------------
+ @ fn_0802e7b4 - byte-wise frame receiver / transmitter for the I/O block at
+ @ 0x40004400. No parameters, no return value. The meaning of the frames is not
+@@ -153,10 +156,17 @@
+ 	ldrb	r0, [r1, #0x7]
+ 	cmp	r0, #0xaa
+ 	bne.w	.L0802e7d0
++	b.n	.L0802e8e2
+ .L0802e8dc:
+ 	movs	r0, #0x0
+ 	strb.w	r0, [r12]
+ 	b.n	.L0802e7d0
++.L0802e8e2:
++	movw	r0, #((V2 + V2_DMM_ACK) & 0xffff)
++	movt	r0, #((V2 + V2_DMM_ACK) >> 16)
++	movs	r1, #0x1
++	strb	r1, [r0]
++	b.n	.L0802e8dc
+ 
+ @ ----------------------------------------------------------------------------
+ @ map_masked_byte_to_code - maps an 8-bit pattern to a small code.
+@@ -1259,7 +1269,8 @@
+ 	movt	r7, #0x2000
+ 	movt	r8, #0x2000
+ 	mov.w	r9, #0x0
+-	nop
++	movw	r10, #(V2 & 0xffff)
++	movt	r10, #(V2 >> 16)
+ .L0803e420:
+ 	ldr	r0, [r6]
+ 	mov	r1, r4
+@@ -1267,7 +1278,17 @@
+ 	bl	queue_receive_timeout
+ 	cmp	r0, #0x1
+ 	bne.n	.L0803e420
++	mov.w	r11, #0				@ attempt 0..1
++.Ldvom_tx_try:
++1:	ldr	r0, [r5]			@ wait if an earlier TX interrupt sequence is still active
++	tst	r0, #0x80
++	beq	2f
++	movs	r0, #1
++	bl	fn_08041390
++	b	1b
++2:	strb.w	r9, [r10, #V2_DMM_ACK]		@ clear ACK flag before enabling TX
+ 	ldrh.w	r0, [sp, #0x6]
++	cpsid	i
+ 	strb.w	r9, [r8]
+ 	lsrs	r1, r0, #0x8
+ 	strb	r0, [r7, #0x3]
+@@ -1277,6 +1298,33 @@
+ 	ldr	r0, [r5]
+ 	orr	r0, r0, #0x80
+ 	str	r0, [r5]
+-	movs	r0, #0xa
++	cpsie	i
++	movs	r0, #15				@ 10 bytes @ 9600 baud = 10.42 ms -> full wire transmission done
++	bl	fn_08041390
++	movs	r3, #12				@ poll up to 12 * 5 ms = 60 ms more for SD7502 10-byte ACK
++.Ldvom_ack_wait:
++	ldrb.w	r0, [r10, #V2_DMM_ACK]
++	cbnz	r0, .Ldvom_ack_ok
++	str	r3, [sp, #0]
++	movs	r0, #5
++	bl	fn_08041390
++	ldr	r3, [sp, #0]
++	subs	r3, #1
++	bne.n	.Ldvom_ack_wait
++	cmp.w	r11, #0				@ no ACK within 75 ms: retry once if still active on DMM page
++	bne.n	.Ldvom_ack_ok
++	movw	r0, #0x1060
++	movt	r0, #0x2000
++	ldrb	r1, [r0]
++	and	r1, r1, #0x7f
++	cmp	r1, #1
++	bne.w	.L0803e420
++	ldrb.w	r1, [r0, #-0x3c]		@ 0x20001024 == 0 (SD7502 awake, not re-entered)
++	cmp	r1, #0
++	bne.w	.L0803e420
++	mov.w	r11, #1
++	b.n	.Ldvom_tx_try
++.Ldvom_ack_ok:
++	movs	r0, #25				@ post-ACK settle time for SD7502 mode reconfiguration
+ 	bl	fn_08041390
+-	b.n	.L0803e420
++	b.w	.L0803e420
+diff -ruN '--exclude=build' '--exclude=assets' src_v1.4.19/src/parts/reserved_ram.inc src_boynirsi/src/parts/reserved_ram.inc
+--- src_v1.4.19/src/parts/reserved_ram.inc	2026-12-25 18:52:20.000000000 +0300
++++ src_boynirsi/src/parts/reserved_ram.inc	2026-12-30 23:40:45.378686838 +0300
+@@ -1,5 +1,6 @@
+ @ reserved_ram.inc - the RAM block 0x20033DC0..0x20033FBF taken out of the allocator pool, and the
+ @ settings record kept in the settings page at 0x130..0x13F. Shared by every source that uses them.
++@ Modified in boyfnirsi (2026-12-30): added V2_THEME (0x05) and V2_DMM_ACK (0x2C).
+ @
+ @ Why the block is free: alloc_units_body (src/heap_15.s) scans the unit table only from entry
+ @ 0x15CF down to entry 0, so the units 0x15D0..0x15DF are never returned: pool base 0x200083C0
+@@ -18,7 +19,8 @@
+ 	.equ	V2_GRIDLVL,	0x02		@ grid brightness 1..10 (0 draws as 5)
+ 	.equ	V2_RST,		0x03		@ meter restore: 0 idle, 1 pending, 2 posted to the key task
+ 	.equ	V2_TRIES,	0x04		@ restore attempts that failed
+-	.equ	V2_RST_MS,	0x06		@ halfword: ms since the restore code was posted
++	.equ	V2_THEME,	0x05		@ UI theme: 0 = Boykisser, 1 = Default
++	.equ	V2_RST_MS,	0x06		@ halfword: ms ready (RST=1) or ms since posted (RST=2)
+ 	.equ	V2_CH_STATE,	0x08		@ charging screen-off (charge_screen.s): 0 not started, 1 counting,
+ 						@ 2 no CYCCNT, 3 started, CYCCNT not yet seen moving
+ 	.equ	V2_CH_OFF,	0x09		@ 1 while the backlight is off
+@@ -30,7 +32,9 @@
+ 	.equ	V2_CH_MAXP,	0x1C		@ longest pass in cycles (read by MEM_READ)
+ 	.equ	V2_CH_DEMCR,	0x20		@ DEMCR at the first pass
+ 	.equ	V2_CH_DWTC,	0x24		@ DWT_CTRL at the first pass
+-	.equ	V2_CH_BASE,	0x28		@ word: key mask at screen-off (0x2C..0x2F unused)
++	.equ	V2_CH_BASE,	0x28		@ word: key mask at screen-off
++	.equ	V2_DMM_ACK,	0x2C		@ 1 when SD7502 echoed/ACKed the last dvom_TX command (0x2D..0x2F unused)
++	.equ	THEME_MISS,	0x20033F20	@ 32 bytes (256 bits): cached non-existent 300+N.jpg flags for N=1..199
+ 
+ 	.equ	REC_OFF,	0x130		@ settings record in the settings page (16 bytes)
+ 	.equ	REC_MAGIC,	0x52534332	@ "2CSR" little-endian
+diff -ruN '--exclude=build' '--exclude=assets' src_v1.4.19/src/parts/system_bring_up_p2.inc src_boynirsi/src/parts/system_bring_up_p2.inc
+--- src_v1.4.19/src/parts/system_bring_up_p2.inc	2026-12-25 18:52:20.000000000 +0300
++++ src_boynirsi/src/parts/system_bring_up_p2.inc	2026-12-30 23:44:23.421534761 +0300
+@@ -1,3 +1,4 @@
++@ Modified in boyfnirsi (2026-12-30): Boykisser/Default theme selector & DMM Continuity restore fix.
+ @ system_bring_up_p2.inc - part 2 of 4 of system_bring_up (0x0802ba52..0x0802ca54):
+ @ pixel-pair output loops (display data port at [r10], command port at [r8]),
+ @ SysTick setup / wait and the table-driven row output; included by part 1.
+@@ -343,11 +344,19 @@
+ .L0802be0e:
+ 	ldrh.w r9, [r0]
+ 	ldr r4, [sp, #0x3c]
+-	movw r5, #:lower16:d_0804ca24
+-	cmp r3, #0x0
++	movw r7, #(0x20033EF5 & 0xffff)	@ V2 + V2_THEME
++	movt r7, #(0x20033EF5 >> 16)
++	ldrb r7, [r7]
++	cmp r7, #0
++	itee eq
++	movweq r5, #:lower16:logo_boynirsi
++	movwne r5, #:lower16:d_0804ca24
++	movtne r5, #:upper16:d_0804ca24
++	it eq
++	movteq r5, #:upper16:logo_boynirsi
+ 	mov.w r7, #0x0
+ 	mov.w r0, #0x0
+-	movt r5, #:upper16:d_0804ca24
++	cmp r3, #0x0
+ 	bne.w .L0802bf5c
+ 	ldr r1, [sp, #0x38]
+ .L0802be2c:
+diff -ruN '--exclude=build' '--exclude=assets' src_v1.4.19/src/parts/system_bring_up_p4.inc src_boynirsi/src/parts/system_bring_up_p4.inc
+--- src_v1.4.19/src/parts/system_bring_up_p4.inc	2026-12-25 18:52:20.000000000 +0300
++++ src_boynirsi/src/parts/system_bring_up_p4.inc	2026-12-30 23:44:23.422147357 +0300
+@@ -1,3 +1,4 @@
++@ Modified in boyfnirsi (2026-12-30): Boykisser/Default theme selector & DMM Continuity restore fix.
+ @ system_bring_up_p4.inc - part 4 of 4 of system_bring_up (0x0802da54..0x0802e71c):
+ @ the tail of the start-up function: end of the task-name string setup (Timer1, Timer2,
+ @ display, key, osc, fpga, dvom_TX, dvom_RX), the register waits, queue sends, clock and
+@@ -613,7 +614,7 @@
+ 	strh.w	r1, [r10, #0xf35]
+ 	movs	r1, #0xff
+ 	strb.w	r0, [r10, #0xf5d]
+-	strb.w	r0, [r10, #0xf2d]
++	strh.w	r1, [r10, #0xf2c]	@ boyfnirsi fix: 0x20001024 = 0xff (wait for SD7502 first frame), 0x20001025 = 0
+ 	strb.w	r0, [r10, #0xf2f]
+ 	strb.w	r1, [r10, #0xf38]
+ 	strh.w	r0, [r10, #0xf3c]
+diff -ruN '--exclude=build' '--exclude=assets' src_v1.4.19/src/settings_record.s src_boynirsi/src/settings_record.s
+--- src_v1.4.19/src/settings_record.s	2026-12-25 18:52:20.000000000 +0300
++++ src_boynirsi/src/settings_record.s	2026-12-30 23:40:45.609684433 +0300
+@@ -1,6 +1,7 @@
+ @ settings_record.s - the settings record of this firmware in the settings page, bytes 0x130..0x13F
+ @ (design r2 2.1, owner decision 1, 2026-12-25), and the boot step that loads it (design r2 2.3 / 2.4).
+ @ Part of the FNIRSI 2C53T firmware rewrite (hand-written Thumb-2 assembly).
++@ Modified in boyfnirsi (2026-12-30): byte 0x139 (offset +9) stores UI theme (0 = Boykisser, 1 = Default).
+ @
+ @ Record (16 bytes, REC_* in src/parts/reserved_ram.inc):
+ @   0x130 u32 magic 0x52534332 ("2CSR")   0x134 version 1   0x135 length 3
+@@ -74,6 +75,41 @@
+ 	.size	record_read, . - record_read
+ 
+ @ ----------------------------------------------------------------------------
++@ record_read_theme - r0 = address of a 16-byte record. Returns r0 = theme 0 (Boykisser) or 1 (Default).
++@ Defaults to 0 (Boykisser) if record magic/version/checksum is invalid or byte +9 > 1.
++@ ----------------------------------------------------------------------------
++	.global	record_read_theme
++	.thumb_func
++	.type	record_read_theme, %function
++record_read_theme:
++	ldr	r1, [r0, #0]
++	movw	r2, #(REC_MAGIC & 0xffff)
++	movt	r2, #(REC_MAGIC >> 16)
++	cmp	r1, r2
++	bne	8f
++	ldrh	r1, [r0, #4]
++	movw	r2, #(REC_VERSION | (REC_LENGTH << 8))
++	cmp	r1, r2
++	bne	8f
++	movs	r1, #0
++	movs	r2, #0
++1:	ldrb	r3, [r0, r2]
++	add	r1, r1, r3
++	adds	r2, #1
++	cmp	r2, #16
++	blo	1b
++	uxtb	r1, r1
++	cmp	r1, #REC_CHECK
++	bne	8f
++	ldrb	r0, [r0, #9]
++	cmp	r0, #1
++	bhi	8f
++	bx	lr
++8:	movs	r0, #0
++	bx	lr
++	.size	record_read_theme, . - record_read_theme
++
++@ ----------------------------------------------------------------------------
+ @ record_pack - writes the record into the settings buffer r10 at 0x130..0x13F. Called first in
+ @ settings_pack_done (storage.s, after its push of r0-r3, r5, lr), which then compares the whole
+ @ 0x200-byte buffer with the page: an unchanged record adds no erase. The buffer starts as the page's
+@@ -93,13 +129,14 @@
+ 	.thumb_func
+ 	.type	record_pack, %function
+ record_pack:
+-	push	{r4, lr}
++	push	{r4, r5, lr}
+ 	ldrb.w	r0, [r10, #0]			@ marker
+ 	cmp	r0, #0x55
+ 	beq	1f
+ 	movs	r0, #0				@ factory reset: defaults
+ 	movs	r1, #0xff
+ 	movs	r2, #5
++	movs	r5, #0				@ theme 0 = Boykisser
+ 	b	5f
+ 1:	movw	r3, #(UI_PAGE_B & 0xffff)
+ 	movt	r3, #(UI_PAGE_B >> 16)
+@@ -127,6 +164,10 @@
+ 	cmp	r4, #2
+ 	it	ls
+ 	movls	r0, r12				@ last instrument 1..3 kept always
++	ldrb	r5, [r3, #V2_THEME]
++	cmp	r5, #1
++	it	hi
++	movhi	r5, #0
+ 5:	add	r3, r10, #REC_OFF
+ 	movw	r12, #(REC_MAGIC & 0xffff)
+ 	movt	r12, #(REC_MAGIC >> 16)
+@@ -136,8 +177,8 @@
+ 	strb	r0, [r3, #6]
+ 	strb	r1, [r3, #7]
+ 	strb	r2, [r3, #8]
++	strb	r5, [r3, #9]
+ 	movs	r12, #0
+-	strb	r12, [r3, #9]
+ 	strh	r12, [r3, #10]
+ 	strh	r12, [r3, #12]
+ 	strb	r12, [r3, #14]
+@@ -150,7 +191,7 @@
+ 	blo	6b
+ 	rsb	r0, r0, #REC_CHECK		@ byte 15 makes the sum 0x5A
+ 	strb	r0, [r3, #15]
+-9:	pop	{r4, pc}
++9:	pop	{r4, r5, pc}
+ 	.size	record_pack, . - record_pack
+ 
+ @ ----------------------------------------------------------------------------
+@@ -176,6 +217,12 @@
+ 	adds	r1, #1				@ 0xFF -> 0x100: the byte stores 0
+ 	strb	r1, [r3, #V2_FSAVE]
+ 	strb	r2, [r3, #V2_GRIDLVL]
++	mov	r4, r3
++	movw	r0, #((SETTINGS_PAGE + REC_OFF) & 0xffff)
++	movt	r0, #((SETTINGS_PAGE + REC_OFF) >> 16)
++	bl	record_read_theme
++	mov	r3, r4
++	strb	r0, [r3, #V2_THEME]
+ 	movw	r1, #(STARTUP_B & 0xffff)
+ 	movt	r1, #(STARTUP_B >> 16)
+ 	ldrb	r0, [r1]
+diff -ruN '--exclude=build' '--exclude=assets' src_v1.4.19/src/system_58.s src_boynirsi/src/system_58.s
+--- src_v1.4.19/src/system_58.s	2026-12-25 18:52:20.000000000 +0300
++++ src_boynirsi/src/system_58.s	2026-12-30 23:44:23.416213627 +0300
+@@ -1,3 +1,4 @@
++@ Modified in boyfnirsi (2026-12-30): Boykisser/Default theme selector & DMM Continuity restore fix.
+ @ system_58.s - system_bring_up, part 1 of 4: clock/port set-up, LCD controller init, splash picture loop start
+ @ Part of the FNIRSI 2C53T firmware rewrite (hand-written Thumb-2 assembly).
+ 	.syntax unified
+@@ -990,7 +991,7 @@
+ 	bl	zero_bytes
+ 	strb	r5, [r4, #0x10]
+ 	bl	serial_device_interface_init
+-	bl	filesystem_startup_setup
++	bl	theme_fs_startup		@ boyfnirsi: loads V2_THEME from 0x08006130, then filesystem_startup_setup
+ 	movw	r0, #0x6b80
+ 	movw	r1, #:lower16:write_pixel_window_to_port
+ 	movt	r0, #0x2003
+@@ -1313,11 +1314,12 @@
+ 	uxth	r0, r0
+ 	mov	r1, r12
+ 	bl	fn_080092dc
+-	movw	lr, #:lower16:d_0804ca24
++	bl	theme_get_logo_r0		@ boyfnirsi: logo_boynirsi or d_0804ca24 (8 bytes exact)
++	mov	lr, r0
++	nop
+ 	add.w	r12, sp, #0x40
+ 	movs	r0, #0
+ 	movs	r1, #0x67
+-	movt	lr, #:upper16:d_0804ca24
+ .L0802b56c:
+ 	lsrs	r2, r1, #8
+ 	lsls	r3, r0, #2
+diff -ruN '--exclude=build' '--exclude=assets' src_v1.4.19/src/text.s src_boynirsi/src/text.s
+--- src_v1.4.19/src/text.s	2026-12-25 18:52:20.000000000 +0300
++++ src_boynirsi/src/text.s	2026-12-30 23:44:23.417039526 +0300
+@@ -1,3 +1,4 @@
++@ Modified in boyfnirsi (2026-12-30): Boykisser/Default theme selector & DMM Continuity restore fix.
+ @ text.s - every text the firmware shows or uses (English only), NUL-terminated, UTF-8.
+ @ Part of the FNIRSI 2C53T firmware rewrite (hand-written Thumb-2 assembly).
+ @
+@@ -600,7 +601,20 @@
+ @ ----------------------------------------------------------------------------
+ 	.global t_last_used
+ t_last_used:	.asciz "Last used"
++	.global t_theme
++t_theme:	.asciz "Theme"
++	.global t_boykisser
++t_boykisser:	.asciz "Boykisser"
++	.global t_default
++t_default:	.asciz "Default"
+ 	.p2align 2
+ 	.global startup_texts
+ startup_texts:
+ 	.word	t_080bc220, t_080bcb54, t_080bc225, t_080bcbab, t_last_used	@ None .. Signal Generator, Last used
++	.global settings_menu_texts
++settings_menu_texts:
++	.word	t_080bcdd0, t_080bce6b, t_080bc8de, t_theme			@ Sound and light, Startup on Boot, Auto Shutdown, Theme
++	.word	t_080bc35e, t_080bce87, t_080bcdab				@ USB Sharing, About, Factory Reset
++	.global theme_texts
++theme_texts:
++	.word	t_boykisser, t_default
+diff -ruN '--exclude=build' '--exclude=assets' src_v1.4.19/src/theme.s src_boynirsi/src/theme.s
+--- src_v1.4.19/src/theme.s	1970-01-01 03:00:00.000000000 +0300
++++ src_boynirsi/src/theme.s	2026-12-30 23:42:22.257678156 +0300
+@@ -0,0 +1,341 @@
++@ theme.s - dual-theme selector (Boykisser / Default) in System Settings, zero-copy runtime UI
++@ override loader ("3:/System file/<N+300>.jpg" with negative-lookup RAM bitmap THEME_MISS),
++@ boot splash / 4bpp logo switcher, and embedded BOYNIRSi 4bpp bitmap.
++@ Added in boyfnirsi (2026-12-30), licensed under the FNIRSI 2C53T Firmware Rewrite Non-Commercial License.
++	.syntax unified
++	.arch armv7e-m
++	.fpu fpv4-sp-d16
++	.thumb
++
++	.include "src/parts/reserved_ram.inc"
++
++	.section .text.theme,"ax",%progbits
++	.p2align 2
++
++@ ----------------------------------------------------------------------------
++@ theme_miss_clear - clears the 256-bit (32-byte) THEME_MISS negative cache so all 301..499.jpg
++@ overrides are re-probed on demand. Preserves all registers.
++@ ----------------------------------------------------------------------------
++	.global	theme_miss_clear
++	.thumb_func
++	.type	theme_miss_clear, %function
++theme_miss_clear:
++	push	{r0, r1, r2}
++	movw	r0, #(THEME_MISS & 0xffff)
++	movt	r0, #(THEME_MISS >> 16)
++	movs	r1, #0
++	movs	r2, #8
++1:	str	r1, [r0], #4
++	subs	r2, #1
++	bne	1b
++	pop	{r0, r1, r2}
++	bx	lr
++	.size	theme_miss_clear, . - theme_miss_clear
++
++@ ----------------------------------------------------------------------------
++@ theme_fs_startup - called in system_bring_up in place of `bl filesystem_startup_setup` (before the
++@ off-state charging loop and boot splash). Loads V2_THEME from flash record 0x08006130, clears
++@ THEME_MISS, and tail-calls filesystem_startup_setup.
++@ ----------------------------------------------------------------------------
++	.global	theme_fs_startup
++	.thumb_func
++	.type	theme_fs_startup, %function
++theme_fs_startup:
++	push	{r4, lr}
++	movw	r0, #((SETTINGS_PAGE + REC_OFF) & 0xffff)
++	movt	r0, #((SETTINGS_PAGE + REC_OFF) >> 16)
++	bl	record_read_theme
++	movw	r1, #(V2 & 0xffff)
++	movt	r1, #(V2 >> 16)
++	strb	r0, [r1, #V2_THEME]
++	bl	theme_miss_clear
++	pop	{r4, lr}
++	b.w	filesystem_startup_setup
++	.size	theme_fs_startup, . - theme_fs_startup
++
++@ ----------------------------------------------------------------------------
++@ theme_boot_logo_open - called at the tail of boot_hook_then_file_open for "2:/LOGO/LOGO2C53T.jpg".
++@ When V2_THEME != 0 (Default), skips the custom Boykisser JPEG splash by returning FR_NO_FILE (4) so
++@ system_bring_up runs the classic falling-dot 4bpp logo animation.
++@ ----------------------------------------------------------------------------
++	.global	theme_boot_logo_open
++	.thumb_func
++	.type	theme_boot_logo_open, %function
++theme_boot_logo_open:
++	movw	r3, #((V2 + V2_THEME) & 0xffff)
++	movt	r3, #((V2 + V2_THEME) >> 16)
++	ldrb	r3, [r3]
++	cbz	r3, 1f
++	movs	r0, #4
++	bx	lr
++1:	b.w	file_open
++	.size	theme_boot_logo_open, . - theme_boot_logo_open
++
++@ ----------------------------------------------------------------------------
++@ theme_get_logo_r0 - returns r0 = logo_boynirsi when V2_THEME == 0 (Boykisser), else d_0804ca24
++@ (Default). Modifies only r0 and flags; keeps r1-r12.
++@ ----------------------------------------------------------------------------
++	.global	theme_get_logo_r0
++	.thumb_func
++	.type	theme_get_logo_r0, %function
++theme_get_logo_r0:
++	movw	r0, #((V2 + V2_THEME) & 0xffff)
++	movt	r0, #((V2 + V2_THEME) >> 16)
++	ldrb	r0, [r0]
++	cbnz	r0, 1f
++	ldr	r0, =logo_boynirsi
++	bx	lr
++1:	ldr	r0, =d_0804ca24
++	bx	lr
++	.size	theme_get_logo_r0, . - theme_get_logo_r0
++
++@ ----------------------------------------------------------------------------
++@ theme_file_open - drop-in replacement for `bl file_open` in decode_image_file_with_offset.
++@ r0 = file_obj, r1 = path, r2 = mode (1 = read).
++@ In Boykisser mode (V2_THEME == 0), redirects "3:/System file/<N>.jpg" (1 <= N <= 199) to
++@ "3:/System file/<N+300>.jpg" if that override exists, caching misses in THEME_MISS (32 bytes) so
++@ unmodified icons incur zero extra SPI flash reads after their first draw.
++@ ----------------------------------------------------------------------------
++	.global	theme_file_open
++	.thumb_func
++	.type	theme_file_open, %function
++theme_file_open:
++	movw	r3, #((V2 + V2_THEME) & 0xffff)
++	movt	r3, #((V2 + V2_THEME) >> 16)
++	ldrb	r3, [r3]
++	cmp	r3, #0
++	bne.w	.Ltheme_orig
++	cmp	r2, #1
++	bne.w	.Ltheme_orig
++	push	{r4, r5, r6, r7, r8, lr}
++	sub	sp, #24
++	mov	r4, r0				@ file_obj
++	mov	r5, r1				@ orig_path
++	mov	r6, r2				@ mode = 1
++	adr	r0, s_theme_prefix		@ "3:/System file/" (15 chars)
++	mov	r1, r5
++	mov	r2, sp
++	movs	r3, #15
++1:	ldrb	r7, [r0], #1
++	ldrb	r12, [r1], #1
++	cmp	r7, r12
++	bne	.Ltheme_fallback
++	strb	r7, [r2], #1
++	subs	r3, #1
++	bne	1b
++	ldrb	r3, [r1]			@ parse N (1..199), no leading '0'
++	cmp	r3, #'0'
++	beq	.Ltheme_fallback
++	movs	r7, #0				@ r7 = N
++	movs	r0, #0				@ digit count
++2:	ldrb	r3, [r1]
++	subs	r3, #'0'
++	cmp	r3, #9
++	bhi	3f
++	add	r7, r7, r7, lsl #2
++	add	r7, r3, r7, lsl #1
++	adds	r1, #1
++	adds	r0, #1
++	cmp	r0, #4
++	blo	2b
++	b	.Ltheme_fallback
++3:	cmp	r0, #0
++	beq	.Ltheme_fallback
++	subs	r3, r7, #1
++	cmp	r3, #199
++	bhs	.Ltheme_fallback		@ only 1..199 map to 301..499
++	adr	r0, s_theme_suffix		@ verify ".jpg\0"
++4:	ldrb	r3, [r0], #1
++	ldrb	r12, [r1], #1
++	cmp	r3, r12
++	bne	.Ltheme_fallback
++	cmp	r3, #0
++	bne	4b
++	movw	r8, #(THEME_MISS & 0xffff)
++	movt	r8, #(THEME_MISS >> 16)
++	lsrs	r0, r7, #3
++	and	r1, r7, #7
++	movs	r3, #1
++	lsls	r3, r1
++	ldrb	r12, [r8, r0]
++	tst	r12, r3
++	bne	.Ltheme_fallback		@ cached miss -> open original N.jpg immediately
++	cmp	r7, #100			@ format 300 + N (301..499) at [sp + 15..22]
++	blo	5f
++	movs	r0, #'4'
++	sub	r1, r7, #100
++	b	6f
++5:	movs	r0, #'3'
++	mov	r1, r7
++6:	strb	r0, [r2], #1
++	movs	r0, #10
++	udiv	r3, r1, r0
++	mls	r1, r3, r0, r1
++	adds	r3, #'0'
++	adds	r1, #'0'
++	strb	r3, [r2], #1
++	strb	r1, [r2], #1
++	adr	r0, s_theme_suffix
++7:	ldrb	r3, [r0], #1
++	strb	r3, [r2], #1
++	cmp	r3, #0
++	bne	7b
++	mov	r0, r4
++	mov	r1, sp
++	mov	r2, r6
++	bl	file_open
++	cbz	r0, .Ltheme_hit
++	lsrs	r0, r7, #3			@ not found: record in THEME_MISS
++	and	r1, r7, #7
++	movs	r2, #1
++	lsls	r2, r1
++	ldrb	r3, [r8, r0]
++	orrs	r3, r2
++	strb	r3, [r8, r0]
++.Ltheme_fallback:
++	mov	r0, r4
++	mov	r1, r5
++	mov	r2, r6
++	add	sp, #24
++	pop	{r4, r5, r6, r7, r8, lr}
++.Ltheme_orig:
++	b.w	file_open
++.Ltheme_hit:
++	add	sp, #24
++	pop	{r4, r5, r6, r7, r8, pc}
++
++	.p2align 2
++s_theme_prefix:
++	.asciz	"3:/System file/"
++	.p2align 2
++s_theme_suffix:
++	.asciz	".jpg"
++	.p2align 2
++	.size	theme_file_open, . - theme_file_open
++
++@ ----------------------------------------------------------------------------
++@ draw_theme_page - right panel of System Settings item 3 ("Theme"): two radio-button rows
++@ (0 = "Boykisser", 1 = "Default") at top y = 0x3e and 0x62, matching Startup on Boot's layout.
++@ Entered via b.w from draw_page_by_selector_nibble (ui_pages_77.s) with sp -= 0x2c and {r4-r11, lr}
++@ pushed; returns directly on its behalf.
++@ ----------------------------------------------------------------------------
++	.global	draw_theme_page
++	.thumb_func
++	.type	draw_theme_page, %function
++draw_theme_page:
++	movw	r0, #((V2 + V2_THEME) & 0xffff)
++	movt	r0, #((V2 + V2_THEME) >> 16)
++	ldrb	r8, [r0]
++	cmp	r8, #1
++	it	hi
++	movhi	r8, #0				@ r8 = active theme (0 Boykisser, 1 Default)
++	movs	r6, #0				@ r6 = row 0..1
++	movs	r7, #0x3e			@ r7 = row top y (0x3e, 0x62)
++.Ltheme_row_loop:
++	movw	r4, #0xf8
++	movt	r4, #0x2000
++	ldrb.w	r0, [r4, #0xf69]		@ edit (0x20001061)
++	cbz	r0, .Ltheme_row_normal
++	ldrb.w	r0, [r4, #0xf6b]		@ sel (0x20001063)
++	cmp	r0, r6
++	bne	.Ltheme_row_normal
++	@ Highlighted row: draw 72.jpg bar at (0x79, top - 1) and radio 75.jpg / 78.jpg at y = top + 7
++	mov	r9, #2				@ colour index 2 (0x055f)
++	ldr	r0, =t_080bc499			@ "3:/System file/72.jpg"
++	movs	r1, #0x79
++	subs	r2, r7, #1
++	bl	decode_image_file_with_offset
++	adds	r2, r7, #7
++	cmp	r8, r6
++	bne	1f
++	ldr	r0, =t_080bc54a			@ "3:/System file/75.jpg" (radio ON, highlighted)
++	movs	r1, #0x8e
++	b	2f
++1:	ldr	r0, =t_080bc5fc			@ "3:/System file/78.jpg" (radio OFF, highlighted)
++	movs	r1, #0x8d
++2:	bl	decode_image_file_with_offset
++	b	.Ltheme_row_label
++
++.Ltheme_row_normal:
++	@ Unselected row: fill x = 0x7a..0x12f, y = top..top+0x1f with 0x18c3 into clip buffer 0x20008350
++	mov	r9, #1				@ colour index 1 (0xffff)
++	movw	r4, #0x8350
++	movt	r4, #0x2000
++	ldrh	r0, [r4, #0]			@ x0
++	ldrh	r1, [r4, #2]			@ y0
++	ldrh	r2, [r4, #4]			@ w
++	ldrh	r3, [r4, #6]			@ h
++	ldr	r5, [r4, #8]			@ buf
++	add	r10, r0, r2			@ x1 = x0 + w
++	add	r11, r1, r3			@ y1 = y0 + h
++	movw	r12, #0x18c3
++	mov	r3, r7				@ y = top
++	adds	r4, r7, #0x20			@ y_end = top + 32
++3:	cmp	r3, r1
++	blo	6f
++	cmp	r3, r11
++	bhs	6f
++	subs	lr, r3, r1
++	mul	lr, lr, r2
++	sub	lr, lr, r0			@ lr = (y - y0) * w - x0
++	str	r4, [sp, #0x10]
++	movs	r4, #0x7a			@ x = 0x7a..0x12f
++4:	cmp	r4, r0
++	blo	5f
++	cmp	r4, r10
++	bhs	5f
++	add	r14, lr, r4
++	strh.w	r12, [r5, r14, lsl #1]
++	sub	lr, r14, r4			@ restore lr = (y - y0) * w - x0
++5:	adds	r4, #1
++	cmp.w	r4, #0x130
++	blo	4b
++	ldr	r4, [sp, #0x10]
++6:	adds	r3, #1
++	cmp	r3, r4
++	blo	3b
++	adds	r2, r7, #9
++	movs	r1, #0x8e
++	cmp	r8, r6
++	ite	eq
++	ldreq	r0, =t_080bc4f2			@ "3:/System file/74.jpg" (radio ON, normal)
++	ldrne	r0, =t_080bc5cf			@ "3:/System file/77.jpg" (radio OFF, normal)
++	bl	decode_image_file_with_offset
++
++.Ltheme_row_label:
++	ldr	r2, =theme_texts
++	ldr.w	r3, [r2, r6, lsl #2]
++	ldr	r1, =d_0804c180
++	ldrh.w	r0, [r1, r9, lsl #1]
++	movw	r2, #0x1114
++	movt	r2, #0x2000
++	str	r3, [sp, #0]
++	strd	r2, r0, [sp, #4]
++	movs	r0, #1
++	str	r0, [sp, #0xc]
++	movs	r0, #0xa2
++	subs	r1, r7, #1
++	movs	r2, #0x82
++	movs	r3, #0x22
++	bl	draw_wrapped_text_in_box
++	adds	r6, #1
++	adds	r7, #0x24
++	cmp	r6, #2
++	blo.w	.Ltheme_row_loop
++	add	sp, #0x2c
++	pop.w	{r4, r5, r6, r7, r8, r9, r10, r11, pc}
++	.ltorg
++	.size	draw_theme_page, . - draw_theme_page
++
++@ ----------------------------------------------------------------------------
++@ logo_boynirsi - 194 x 35 4 bpp, 3395 bytes: "BOYNIRS" + dotless i (Boykisser theme boot & About logo)
++@ ----------------------------------------------------------------------------
++	.p2align 2
++	.global	logo_boynirsi
++logo_boynirsi:
++	.incbin	"assets/pictures/logo_boynirsi.bin"
++.Llogo_boynirsi_end:
++	.if (.Llogo_boynirsi_end - logo_boynirsi) != 194 * 35 / 2
++	.error "logo_boynirsi must be 3395 bytes (194 x 35 at 4 bpp)"
++	.endif
++	.p2align 2
+diff -ruN '--exclude=build' '--exclude=assets' src_v1.4.19/src/ui_keys_64.s src_boynirsi/src/ui_keys_64.s
+--- src_v1.4.19/src/ui_keys_64.s	2026-12-25 18:52:20.000000000 +0300
++++ src_boynirsi/src/ui_keys_64.s	2026-12-30 23:44:23.417751550 +0300
+@@ -1,3 +1,4 @@
++@ Modified in boyfnirsi (2026-12-30): Boykisser/Default theme selector & DMM Continuity restore fix.
+ @ ui_keys_64.s - key handler fn_0800a900: the "lower values" function on the state byte [0x20001060].
+ @ Part of the FNIRSI 2C53T firmware rewrite (hand-written Thumb-2 assembly).
+ 	.syntax unified
+@@ -191,8 +192,8 @@
+ 	cmp r0, #0
+ 	bne.w .L0800b1b2
+ 	ldrb.w r0, [r6, #0xf6a]
+-	and.w r1, r0, #0xf		@ system settings item 0..5
+-	cmp r1, #4			@ item 5 (Factory Reset) is the last
++	and.w r1, r0, #0xf		@ system settings item 0..6 (boyfnirsi: Theme added at index 3)
++	cmp r1, #5			@ item 6 (Factory Reset) is the last
+ 	bhi.w .L0800b1b2
+ 	adds r1, r0, #1
+ 	uxtb r2, r1
+@@ -861,7 +862,7 @@
+ 	@ (4 choices), 3 USB Sharing, 4 About, 5 Factory Reset (2 buttons); bytes 6, 7 belong
+ 	@ to no item (V1.2.0 had the language item 0, limit 1, in front; its bytes 0 and 1 were
+ 	@ 1 and 3: the grid row and "Last used" are this firmware's, design r2 2.4 / 2.6)
+-	.byte 0x02, 0x04, 0x03, 0x00, 0x00, 0x01, 0x00, 0x00
++	.byte 0x02, 0x04, 0x03, 0x01, 0x00, 0x00, 0x01, 0x00	@ boyfnirsi: item 3 Theme (0..1), item 6 Factory Reset (0..1)
+ .L0800b1e0:
+ 	.word 0x43480000	@ float 200.0
+ .L0800b1e4:
+diff -ruN '--exclude=build' '--exclude=assets' src_v1.4.19/src/ui_keys_66.s src_boynirsi/src/ui_keys_66.s
+--- src_v1.4.19/src/ui_keys_66.s	2026-12-25 18:52:20.000000000 +0300
++++ src_boynirsi/src/ui_keys_66.s	2026-12-30 23:44:23.418391590 +0300
+@@ -1,3 +1,4 @@
++@ Modified in boyfnirsi (2026-12-30): Boykisser/Default theme selector & DMM Continuity restore fix.
+ @ ui_keys_66.s - key-driven menu state machine on the state byte [0x20001060] (fn_0800bd60) and the unit that follows it in group 75.
+ @ Part of the FNIRSI 2C53T firmware rewrite (hand-written Thumb-2 assembly).
+ 	.syntax unified
+@@ -169,27 +170,53 @@
+ 	cmp r2, #1
+ 	bhi.w .L0800c5a8
+ 	ldrb.w r0, [r5, #0xf6a]
+-	and.w r0, r0, #0xf		@ system settings item 0..5
+-	subs r1, r0, #4			@ item 4 About: sub stays 0
++	and.w r0, r0, #0xf		@ system settings item 0..6 (boyfnirsi)
++	subs r1, r0, #5			@ item 5 About: sub stays 0
+ 	it ne
+ 	addne r1, r2, #1		@ other items: sub + 1
+-	cmp r0, #5			@ item 5 Factory Reset
+ 	strb.w r1, [r5, #0xf69]
++	cmp r0, #3			@ item 3 Theme opened: pre-select active theme
++	it eq
++	cmpeq r1, #1
++	beq.n .Ltheme_open_sel
++	cmp r0, #6			@ item 6 Factory Reset
+ 	it eq
+ 	cmpeq r1, #1
+ 	beq.w .L0800c346		@ Factory Reset opened: value 1 (Return)
+ 	cmp r1, #2
+ 	bne.w .L0800c58a
+-	cmp r0, #5
++	cmp r0, #6
+ 	bhi.w .L0800c58a
+ 	tbh [pc, r0, lsl #1]		@ sub reached 2: apply the item
+ .L0800bebc:
+ 	.short (.L0800bf04 - .L0800bebc)/2	@ 0 Sound and light: back to sub 1
+ 	.short (.L0800c554 - .L0800bebc)/2	@ 1 Startup on Boot: [0x2000105c] = value
+ 	.short (.L0800c560 - .L0800bebc)/2	@ 2 Auto Shutdown: [0x2000105d] = value
+-	.short (.L0800c56c - .L0800bebc)/2	@ 3 USB Sharing: state 7
+-	.short (.L0800c58a - .L0800bebc)/2	@ 4 About
+-	.short (.L0800c57a - .L0800bebc)/2	@ 5 Factory Reset: value 0 resets
++	.short (.Ltheme_apply - .L0800bebc)/2	@ 3 Theme: [V2 + V2_THEME] = value, full page refresh
++	.short (.L0800c56c - .L0800bebc)/2	@ 4 USB Sharing: state 7
++	.short (.L0800c58a - .L0800bebc)/2	@ 5 About
++	.short (.L0800c57a - .L0800bebc)/2	@ 6 Factory Reset: value 0 resets
++.Ltheme_open_sel:
++	movw r0, #((V2 + V2_THEME) & 0xffff)
++	movt r0, #((V2 + V2_THEME) >> 16)
++	ldrb r0, [r0]
++	cmp r0, #1
++	it hi
++	movhi r0, #0
++	strb.w r0, [r5, #0xf6b]
++	b.w .L0800c58a
++.Ltheme_apply:
++	ldrb.w r0, [r5, #0xf6b]
++	cmp r0, #1
++	it hi
++	movhi r0, #0
++	movw r1, #((V2 + V2_THEME) & 0xffff)
++	movt r1, #((V2 + V2_THEME) >> 16)
++	strb r0, [r1]
++	movs r0, #1
++	strb.w r0, [r5, #0xf69]
++	bl send_state_message_sequence
++	b.w .L0800c5a8
+ .L0800bf04:
+ 	movs r0, #1
+ 	b.n .L0800c586
+diff -ruN '--exclude=build' '--exclude=assets' src_v1.4.19/src/ui_pages_76.s src_boynirsi/src/ui_pages_76.s
+--- src_v1.4.19/src/ui_pages_76.s	2026-12-25 18:52:20.000000000 +0300
++++ src_boynirsi/src/ui_pages_76.s	2026-12-30 23:44:23.419059658 +0300
+@@ -1,3 +1,4 @@
++@ Modified in boyfnirsi (2026-12-30): Boykisser/Default theme selector & DMM Continuity restore fix.
+ @ ui_pages_76.s - screen drawing routines: header image with text, six-row list, three value rows, bottom value panel.
+ @ Part of the FNIRSI 2C53T firmware rewrite (hand-written Thumb-2 assembly).
+ 	.syntax unified
+@@ -798,8 +799,8 @@
+ 	movs	r2, #0x18
+ 	bl	decode_image_file_with_offset
+ .L0801cd94:
+-	movw	r6, #:lower16:d_0804c258		@ English menu item names (6 words)
+-	movt	r6, #:upper16:d_0804c258
++	movw	r6, #:lower16:settings_menu_texts	@ boyfnirsi: 7 menu item names (with Theme at index 3)
++	movt	r6, #:upper16:settings_menu_texts
+ 	ldr.w	r0, [r6, r5, lsl #2]			@ item hi + 0
+ 	movw	r9, #0x1114
+ 	movs	r1, #1
+diff -ruN '--exclude=build' '--exclude=assets' src_v1.4.19/src/ui_pages_77.s src_boynirsi/src/ui_pages_77.s
+--- src_v1.4.19/src/ui_pages_77.s	2026-12-25 18:52:20.000000000 +0300
++++ src_boynirsi/src/ui_pages_77.s	2026-12-30 23:44:23.419746764 +0300
+@@ -1,3 +1,4 @@
++@ Modified in boyfnirsi (2026-12-30): Boykisser/Default theme selector & DMM Continuity restore fix.
+ @ ui_pages_77.s - draw_page_by_selector_nibble, part 1 of 2 (part 2 is included at the end of this file)
+ @ Part of the FNIRSI 2C53T firmware rewrite (hand-written Thumb-2 assembly).
+ 	.syntax unified
+@@ -80,17 +81,21 @@
+ 	movw	r3, #0xf8
+ 	movt	r3, #0x2000
+ 	ldrb.w	r0, [r3, #0xf6a]	@ byte 0x20001062
+-	and	r0, r0, #0xf		@ system settings item 0..5
+-	cmp	r0, #5
++	and	r0, r0, #0xf		@ system settings item 0..6 (boyfnirsi)
++	cmp	r0, #6
+ 	bhi.w	.L0801d28c
+ 	tbh	[pc, r0, lsl #1]
+ .L0801cf70:
+ 	.short	(.L0801cfc2 - .L0801cf70)/2	@ 0 Sound and light
+ 	.short	(.L0801d002 - .L0801cf70)/2	@ 1 Startup on Boot
+ 	.short	(.L0801d292 - .L0801cf70)/2	@ 2 Auto Shutdown
+-	.short	(.L0801d2d0 - .L0801cf70)/2	@ 3 USB Sharing
+-	.short	(.L0801d300 - .L0801cf70)/2	@ 4 About
+-	.short	(.L0801d3ca - .L0801cf70)/2	@ 5 Factory Reset
++	.short	(.Ltheme_page - .L0801cf70)/2	@ 3 Theme
++	.short	(.L0801d2d0 - .L0801cf70)/2	@ 4 USB Sharing
++	.short	(.L0801d300 - .L0801cf70)/2	@ 5 About
++	.short	(.L0801d3ca - .L0801cf70)/2	@ 6 Factory Reset
++	.short	0xbf00				@ alignment padding (+8 bytes total: keeps downstream adr 4-byte aligned)
++.Ltheme_page:
++	b.w	draw_theme_page
+ .L0801cfc2:
+ 	movw	r0, #:lower16:t_080bc58b
+ 	movt	r0, #:upper16:t_080bc58b
+@@ -410,8 +415,8 @@
+ .L0801d300:
+ 	@ The panel (x 0x72..0x13f, y 0x18..0xef) arrives zero-filled (colour 0x0000) from
+ 	@ fn_08011140 / save_screen_bmp; only our own pictures are drawn on it.
+-	movw	r0, #:lower16:d_0804ca24	@ logo "FU**NIRS" + dotless i, 194 x 35
+-	movt	r0, #:upper16:d_0804ca24
++	bl	theme_get_logo_r0		@ boyfnirsi: logo_boynirsi ("BOYNIRS") or d_0804ca24 ("FU**NIRS")
++	nop.w
+ 	movw	r1, #0x4d3f			@ logo colour of the boot colour sweep (table 0x0802c0ac, k 0)
+ 	strd	r0, r1, [sp, #0]		@ [sp] bitmap, [sp+4] colour
+ 	movs	r0, #0x78			@ x 120: (206 - 194) / 2 from the panel's left edge 0x72
+diff -ruN '--exclude=build' '--exclude=assets' src_v1.4.19/src/usb_remote.s src_boynirsi/src/usb_remote.s
+--- src_v1.4.19/src/usb_remote.s	2026-12-25 18:52:20.000000000 +0300
++++ src_boynirsi/src/usb_remote.s	2026-12-30 23:44:23.420451308 +0300
+@@ -1,3 +1,4 @@
++@ Modified in boyfnirsi (2026-12-30): Boykisser/Default theme selector & DMM Continuity restore fix.
+ @ usb_remote.s - remote control of the meter functions over the USB control channel (PROTOCOL.md
+ @ sections 4.3 .. 4.10 and 4.12): multimeter, oscilloscope, settings, screenshot, files and events.
+ @ Part of the FNIRSI 2C53T firmware rewrite.
+@@ -195,6 +196,8 @@
+ 	cbz	r0, 1f
+ 	movs	r0, #1				@ not ready: post again later
+ 	strb	r0, [r4, #V2_RST]
++	movs	r0, #0
++	strh	r0, [r4, #V2_RST_MS]
+ 	b	9f
+ 1:	ldrb	r0, [r4, #V2_FSAVE]
+ 	subs	r0, #1				@ function 0..12
+@@ -210,6 +213,8 @@
+ 	movhs	r0, #0				@ give up
+ 	movlo	r0, #1				@ try again
+ 	strb	r0, [r4, #V2_RST]
++	movs	r0, #0
++	strh	r0, [r4, #V2_RST_MS]
+ 	b	9f
+ 8:	movs	r0, #0				@ restored (or nothing to restore)
+ 	strb	r0, [r4, #V2_RST]
+@@ -457,6 +462,7 @@
+ 	cmp	r0, #0
+ 	beq	7f
+ 	bl	fn_0800cb50
++	bl	dmm_key_pace
+ 	b	7f
+ 1:	adr	r0, dmm_index_of
+ 	ldrb	r5, [r0, r4]			@ r5 = target index
+@@ -472,8 +478,10 @@
+ 	cmp	r1, #4
+ 	bhi	21f
+ 	bl	fn_0800b7cc			@ key 14: index + 1
++	bl	dmm_key_pace
+ 	b	2b
+ 21:	bl	fn_0800b1f8			@ key 13: index - 1
++	bl	dmm_key_pace
+ 	b	2b
+ 3:	adr	r0, dmm_sub_of
+ 	ldrb	r1, [r0, r4]			@ r1 = sub-function wanted, 0 = none
+@@ -483,6 +491,7 @@
+ 	cmp	r0, r1
+ 	beq	7f
+ 	bl	fn_0800d120			@ key 4: the other sub-function
++	bl	dmm_key_pace
+ 	b	7f
+ 4:	cmp	r4, #7				@ temperature: 7 C (unit byte 0), 8 F (non-zero)
+ 	blo	7f
+@@ -501,6 +510,20 @@
+ 	movne	r0, #4
+ 9:	pop	{r4, r5, r6, pc}
+ 
++@ dmm_key_pace - waits for dvom_TX to finish transmitting, receive SD7502's 10-byte ACK (plus a retry
++@ window if the first frame was not ACKed yet), and settle before pressing the next simulated DMM key.
++	.thumb_func
++dmm_key_pace:
++	push	{r4, lr}
++	movs	r0, #85
++	bl	fn_08041390
++	ldr	r4, =V2
++	ldrb	r0, [r4, #V2_DMM_ACK]
++	cbnz	r0, 1f
++	movs	r0, #85
++	bl	fn_08041390
++1:	pop	{r4, pc}
++
+ dmm_index_of:					@ meter index per PROTOCOL.md function 0..12
+ 	.byte	0, 1, 1, 2, 2, 3, 4, 5, 5, 6, 6, 7, 7
+ dmm_sub_of:					@ sub-function per function (1 DC / diode, 2 AC / continuity)
+@@ -1158,8 +1181,13 @@
+ 	cmp	r6, #4
+ 	beq	1f
+ 	cmp	r6, #5
++	beq	11f
++	cmp	r6, #6
+ 	bne	9f
+-	ldrb	r0, [r5, #4]			@ grid brightness 1..10
++	ldrb	r0, [r5, #5]			@ boyfnirsi: optional 6th byte = theme (0 Boykisser, 1 Default)
++	cmp	r0, #1
++	bhi	9f
++11:	ldrb	r0, [r5, #4]			@ grid brightness 1..10
+ 	subs	r0, #1
+ 	cmp	r0, #9
+ 	bhi	9f
+@@ -1189,10 +1217,14 @@
+ 	ldrb	r0, [r5, #3]
+ 	strb	r0, [r4, #3]
+ 	cmp	r6, #5
+-	bne	2f
++	blo	2f
+ 	ldrb	r0, [r5, #4]
+ 	ldr	r1, =V2
+ 	strb	r0, [r1, #V2_GRIDLVL]
++	cmp	r6, #6
++	blo	2f
++	ldrb	r0, [r5, #5]
++	strb	r0, [r1, #V2_THEME]
+ 2:	bl	settings_answer
+ 	pop	{r4, pc}
+ 9:	movs	r0, #2
+@@ -1386,7 +1418,7 @@
+ @ one name per number, so at most PIC_MAX files; nothing else on drive 3: can be written or deleted:
+ @ the directory, the volume and 9999.bin, whose presence selects drive 2: for the USB drive in
+ @ filesystem_startup_setup, stay as they are); else 0. Changes r0..r3, r12.
+-	.equ	PIC_MAX,	199		@ highest picture number (V1.2.0's set: 1..167; 168..199 the menu icon
++	.equ	PIC_MAX,	499		@ boyfnirsi: 1..199 Default UI + 301..499 Boykisser UI overrides
+ 						@ frames, src/menu_anim.s)
+ 	.thumb_func
+ path_arg_write:
+@@ -1423,7 +1455,8 @@
+ 	blo	9f
+ 	cmp	r12, #3
+ 	bhi	9f
+-	cmp	r6, #PIC_MAX
++	movw	r2, #PIC_MAX
++	cmp	r6, r2
+ 	bhi	9f
+ 	ldr	r1, =sysjpg_suffix		@ ".jpg" and the terminating zero
+ 5:	ldrb	r2, [r1], #1
+@@ -1432,6 +1465,7 @@
+ 	bne	9f
+ 	cmp	r2, #0
+ 	bne	5b
++	bl	theme_miss_clear		@ invalidate THEME_MISS cache when 3:/System file/*.jpg changes
+ 	mov	r0, r5				@ r0 = the path
+ 8:	pop	{r4, r5, r6, pc}
+ 9:	movs	r0, #0
+@@ -2229,6 +2263,7 @@
+ 	strb	r2, [r4, #V2_RST]
+ 	movs	r2, #0
+ 	strb	r2, [r4, #V2_TRIES]
++	strh	r2, [r4, #V2_RST_MS]
+ 2:	ldrb	r2, [r4, #V2_RST]
+ 	cmp	r2, #1
+ 	beq	4f
+@@ -2237,7 +2272,7 @@
+ 	ldrh	r3, [r4, #V2_RST_MS]		@ posted: wait for the key task
+ 	adds	r3, #1
+ 	strh	r3, [r4, #V2_RST_MS]
+-	movw	r2, #500
++	movw	r2, #1500
+ 	cmp	r3, r2
+ 	blo	9f
+ 	ldrb	r3, [r4, #V2_TRIES]		@ code dropped
+@@ -2248,34 +2283,45 @@
+ 	movhs	r2, #0
+ 	movlo	r2, #1
+ 	strb	r2, [r4, #V2_RST]
++	movs	r2, #0
++	strh	r2, [r4, #V2_RST_MS]
+ 	b	9f
+ 4:	ldr	r0, =UI_PAGE			@ gates
+ 	ldrb	r0, [r0]
+ 	cmp	r0, #1
+-	bne	9f
++	bne	41f
+ 	ldr	r0, =DMM_DETECT
+ 	ldrb	r0, [r0]
+ 	lsrs	r0, r0, #4
+ 	cmp	r0, #0xB
+-	beq	9f
+-	ldr	r0, =0x20001024			@ auto-correction
++	beq	41f
++	ldr	r0, =0x20001024			@ auto-correction / waiting for SD7502 first frame
+ 	ldrb	r0, [r0]
+ 	cmp	r0, #0
+-	bne	9f
++	bne	41f
+ 	ldr	r0, =0x20000127			@ autoset / auto-correction bytes 0x127, 0x128, 0x12B
+ 	ldrb	r1, [r0, #0]
+ 	ldrb	r2, [r0, #1]
+ 	orrs	r1, r2
+ 	ldrb	r2, [r0, #4]
+ 	orrs	r1, r2
+-	bne	9f
++	bne	41f
+ 	ldr	r0, =0x20000F08			@ screenshot being saved
+ 	ldrb	r0, [r0]
+ 	cmp	r0, #1
+-	beq	9f
++	beq	41f
+ 	cmp	r0, #0xFF
+-	beq	9f
+-	movs	r2, #2				@ RST before the post
++	beq	41f
++	ldrh	r3, [r4, #V2_RST_MS]		@ boyfnirsi fix: wait 120 ms continuous ready state after
++	cmp	r3, #120			@ SD7502 first packet before sending mode-switch commands
++	bhs	42f
++	adds	r3, #1
++	strh	r3, [r4, #V2_RST_MS]
++	b	9f
++41:	movs	r2, #0
++	strh	r2, [r4, #V2_RST_MS]
++	b	9f
++42:	movs	r2, #2				@ RST before the post
+ 	strb	r2, [r4, #V2_RST]
+ 	movs	r2, #0
+ 	strh	r2, [r4, #V2_RST_MS]
+@@ -2290,6 +2336,8 @@
+ 	beq	9f
+ 	movs	r2, #1				@ queue full: post again next tick
+ 	strb	r2, [r4, #V2_RST]
++	movs	r2, #120
++	strh	r2, [r4, #V2_RST_MS]
+ 9:	add	sp, #8
+ 	pop	{r0, r1, r2, r3, r4, r5, r6, pc}
+ 

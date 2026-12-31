@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""FNIRSI 2C53T (zombu4 V1.4.x) USB CDC backup, UI theme, boot splash, and control utility."""
+"""FNIRSI 2C53T (zombu4 V1.4.x / Boynirsi) USB CDC backup, dual-theme installer, screenshot, and control utility."""
 
 import argparse
+import glob
 import hashlib
 import json
 import os
@@ -14,6 +15,16 @@ TYPE_REQ = 0x01
 TYPE_ANS = 0x02
 TYPE_STREAM = 0x03
 TYPE_EVENT = 0x04
+
+
+def detect_port() -> str:
+    by_id = sorted(glob.glob("/dev/serial/by-id/*2C53T*")) + sorted(glob.glob("/dev/serial/by-id/*FNIRSI*"))
+    if by_id:
+        return os.path.realpath(by_id[0])
+    for candidate in ("/dev/ttyACM0", "/dev/ttyACM1", "/dev/ttyACM2"):
+        if os.path.exists(candidate):
+            return candidate
+    return "/dev/ttyACM0"
 
 
 def crc16_ccitt(data: bytes) -> int:
@@ -29,7 +40,10 @@ def crc16_ccitt(data: bytes) -> int:
 
 
 class FnirsiClient:
-    def __init__(self, port: str, timeout: float = 10.0):
+    def __init__(self, port: str = "auto", timeout: float = 10.0):
+        if not port or port == "auto":
+            port = detect_port()
+        self.port = port
         for attempt in range(10):
             try:
                 self.ser = serial.Serial(port, 115200, timeout=timeout, exclusive=True)
@@ -108,6 +122,7 @@ class FnirsiClient:
         boot_slot, boot_ver, app_size, last_upd = struct.unpack_from("<BIII", data, 33)
         flash_id = self.request(0xF4).hex()
         return {
+            "port": self.port,
             "protocol_version": proto_ver,
             "capabilities": f"0x{caps:08X}",
             "firmware_version": fw_text,
@@ -212,9 +227,54 @@ class FnirsiClient:
     def file_delete(self, file_path: str):
         self.request(0x73, file_path.encode("utf-8"))
 
+    def screenshot_rgb565(self) -> tuple[int, int, bytes]:
+        """Captures live 320x240 raw RGB565 LCD via command 0x60 SCREENSHOT (stream frames then ANS)."""
+        self.seq = (self.seq + 1) & 0xFF
+        seq = self.seq
+        body = bytes([seq, TYPE_REQ, 0x60])
+        hdr = struct.pack("<H", len(body))
+        crc = struct.pack("<H", crc16_ccitt(hdr + body))
+        self.ser.write(bytes([SYNC]) + hdr + body + crc)
+        self.ser.flush()
+        buf = bytearray(320 * 240 * 2)
+        while True:
+            rseq, rtype, rcmd, rpayload = self._read_frame()
+            if rtype == TYPE_EVENT:
+                continue
+            if rtype == TYPE_STREAM and rcmd == 0x60:
+                off = struct.unpack_from("<I", rpayload, 0)[0]
+                chunk = rpayload[4:]
+                buf[off : off + len(chunk)] = chunk
+            elif rtype == TYPE_ANS and rseq == seq and rcmd == 0x60:
+                if rpayload[0] != 0:
+                    raise RuntimeError(f"SCREENSHOT failed with status {rpayload[0]}")
+                total, w, h, fmt = struct.unpack_from("<IHHB", rpayload, 1)
+                return w, h, bytes(buf[:total])
+
 
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def sync_remote_file(client: FnirsiClient, remote: str, data: bytes) -> bool:
+    """Uploads `data` to `remote` only if different; verifies byte-for-byte. Returns True if written."""
+    try:
+        if client.file_read(remote) == data:
+            return False
+    except Exception:
+        pass
+    for attempt in range(1, 4):
+        try:
+            client.file_write(remote, data)
+            if client.file_read(remote) != data:
+                raise RuntimeError(f"Verify mismatch for {remote}!")
+            return True
+        except Exception as e:
+            if attempt == 3:
+                raise
+            print(f"[sync] retry {attempt} for {remote}: {e}", flush=True)
+            time.sleep(0.3)
+    return True
 
 
 def cmd_backup(client: FnirsiClient, outdir: str, full_spi: bool):
@@ -275,47 +335,42 @@ def cmd_backup(client: FnirsiClient, outdir: str, full_spi: bool):
             pass
 
 
-def cmd_upload_ui(client: FnirsiClient, ui_dir: str):
+def cmd_upload_ui(client: FnirsiClient, ui_dir: str, offset: int = 0):
     client.keep_awake(True)
     try:
         jpgs = sorted(
             [f for f in os.listdir(ui_dir) if f.endswith(".jpg") and f[:-4].isdigit()],
             key=lambda x: int(x[:-4]),
         )
-        print(f"Uploading {len(jpgs)} UI images from {ui_dir}...", flush=True)
+        print(f"Syncing {len(jpgs)} UI images from {ui_dir} (ID offset +{offset})...", flush=True)
+        written = 0
         for i, name in enumerate(jpgs, 1):
             num = int(name[:-4])
             if not (1 <= num <= 199):
                 continue
+            target_num = num + offset
             with open(os.path.join(ui_dir, name), "rb") as f:
                 data = f.read()
-            remote = f"3:/System file/{num}.jpg"
-            try:
-                if client.file_read(remote) == data:
-                    if i % 10 == 0 or i == len(jpgs):
-                        print(f"[UI upload] {i}/{len(jpgs)} verified (already up-to-date)", flush=True)
-                    continue
-            except Exception:
-                pass
-            for attempt in range(1, 4):
-                try:
-                    client.file_write(remote, data)
-                    if client.file_read(remote) != data:
-                        raise RuntimeError(f"Verify mismatch for {remote}!")
-                    break
-                except Exception as e:
-                    if attempt == 3:
-                        raise
-                    print(f"[UI upload] retry {attempt} for {remote}: {e}", flush=True)
-                    time.sleep(0.3)
+            remote = f"3:/System file/{target_num}.jpg"
+            if sync_remote_file(client, remote, data):
+                written += 1
             if i % 10 == 0 or i == len(jpgs):
-                print(f"[UI upload] {i}/{len(jpgs)} uploaded & verified", flush=True)
-        print("All UI images uploaded and verified byte-for-byte!", flush=True)
+                print(f"[UI sync +{offset}] {i}/{len(jpgs)} checked ({written} updated)", flush=True)
+        print(f"UI sync (+{offset}) complete: {written} files updated, all {len(jpgs)} verified byte-for-byte!", flush=True)
     finally:
         try:
             client.keep_awake(False)
         except Exception:
             pass
+
+
+def cmd_install_themes(client: FnirsiClient, default_dir: str, boykisser_dir: str, splash_jpg: str = ""):
+    """Installs dual-theme assets: Default UI in 1..199.jpg, Boykisser overrides in 301..499.jpg, and splash."""
+    if default_dir:
+        cmd_upload_ui(client, default_dir, offset=0)
+    cmd_upload_ui(client, boykisser_dir, offset=300)
+    if splash_jpg and os.path.isfile(splash_jpg):
+        cmd_upload_splash(client, splash_jpg)
 
 
 def cmd_upload_splash(client: FnirsiClient, jpg_path: str):
@@ -324,9 +379,7 @@ def cmd_upload_splash(client: FnirsiClient, jpg_path: str):
     client.keep_awake(True)
     try:
         remote = "2:/LOGO/LOGO2C53T.jpg"
-        client.file_write(remote, data)
-        if client.file_read(remote) != data:
-            raise RuntimeError("Splash verify mismatch!")
+        sync_remote_file(client, remote, data)
         print(f"Uploaded and verified {remote} ({len(data)} bytes) byte-for-byte!", flush=True)
     finally:
         try:
@@ -335,9 +388,44 @@ def cmd_upload_splash(client: FnirsiClient, jpg_path: str):
             pass
 
 
+def rgb565_to_image(w: int, h: int, raw: bytes):
+    from PIL import Image
+    rgb = bytearray(w * h * 3)
+    idx = 0
+    for i in range(0, w * h * 2, 2):
+        v = raw[i] | (raw[i + 1] << 8)
+        r = (v >> 11) & 0x1F
+        g = (v >> 5) & 0x3F
+        b = v & 0x1F
+        rgb[idx] = (r << 3) | (r >> 2)
+        rgb[idx + 1] = (g << 2) | (g >> 4)
+        rgb[idx + 2] = (b << 3) | (b >> 2)
+        idx += 3
+    return Image.frombytes("RGB", (w, h), bytes(rgb))
+
+
+def cmd_screenshot(client: FnirsiClient, out_path: str):
+    w, h, raw = client.screenshot_rgb565()
+    im = rgb565_to_image(w, h, raw)
+    im.save(out_path)
+    print(f"Saved screenshot to {out_path} ({w}x{h} RGB565)", flush=True)
+
+
+def cmd_set_theme(client: FnirsiClient, theme_name: str, save: bool = False):
+    theme_val = 0 if theme_name.lower() == "boykisser" else 1
+    cur = client.request(0x50)  # SETTINGS_GET: backlight, sound, auto_off, startup, grid
+    if len(cur) < 5:
+        raise RuntimeError(f"Unexpected SETTINGS_GET response length: {len(cur)}")
+    client.request(0x51, cur[:5] + bytes([theme_val]))
+    print(f"Active theme set to {theme_name} ({theme_val})", flush=True)
+    if save:
+        client.request(0x52)
+        print("Saved settings to flash (device restarting)!", flush=True)
+
+
 def main():
-    p = argparse.ArgumentParser(description="FNIRSI 2C53T (zombu4 v1.4.x) USB tool")
-    p.add_argument("--port", default="/dev/ttyACM0", help="Serial port (default: /dev/ttyACM0)")
+    p = argparse.ArgumentParser(description="FNIRSI 2C53T (zombu4 v1.4.x / Boynirsi) USB tool")
+    p.add_argument("--port", default="auto", help="Serial port (default: auto)")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("info", help="Print device and flash info")
     b = sub.add_parser("backup", help="Full backup of internal flash, calibration, and external SPI flash")
@@ -345,9 +433,19 @@ def main():
     b.add_argument("--drive3-only", action="store_true", help="Only dump Drive 3 (2 MB) instead of full 16 MB SPI")
     u = sub.add_parser("upload-ui", help="Upload and verify N.jpg UI images to 3:/System file/")
     u.add_argument("uidir", help="Directory containing N.jpg files (1..199)")
+    u.add_argument("--offset", type=int, default=0, help="Target ID offset (0 for Default 1..199, 300 for Boykisser 301..499)")
+    it = sub.add_parser("install-themes", help="Install both Default (1..199) and Boykisser (301..499) UI themes")
+    it.add_argument("--default-ui", default="", help="Clean Default zombu4 UI directory (optional if 1..199 already clean)")
+    it.add_argument("--boykisser-ui", required=True, help="Boykisser UI overrides directory (1..199 -> uploaded as 301..499)")
+    it.add_argument("--splash", default="", help="Optional 320x240 Boykisser boot splash JPEG")
     s = sub.add_parser("upload-splash", help="Upload 320x240 boot splash to 2:/LOGO/LOGO2C53T.jpg")
     s.add_argument("jpg", help="Path to 320x240 baseline 4:4:4 JPEG")
     sub.add_parser("remove-splash", help="Delete 2:/LOGO/LOGO2C53T.jpg (restores animated text boot logo)")
+    sc = sub.add_parser("screenshot", help="Capture live 320x240 LCD screenshot (.png or .bmp)")
+    sc.add_argument("out", help="Output file path (.png or .bmp)")
+    st = sub.add_parser("set-theme", help="Switch active UI theme over USB (boykisser or default)")
+    st.add_argument("theme", choices=["boykisser", "default"])
+    st.add_argument("--save", action="store_true", help="Persist to flash immediately (reboots device)")
     sub.add_parser("reset", help="Software reset the meter")
     args = p.parse_args()
 
@@ -358,12 +456,18 @@ def main():
         elif args.cmd == "backup":
             cmd_backup(client, args.outdir, full_spi=not args.drive3_only)
         elif args.cmd == "upload-ui":
-            cmd_upload_ui(client, args.uidir)
+            cmd_upload_ui(client, args.uidir, offset=args.offset)
+        elif args.cmd == "install-themes":
+            cmd_install_themes(client, args.default_ui, args.boykisser_ui, args.splash)
         elif args.cmd == "upload-splash":
             cmd_upload_splash(client, args.jpg)
         elif args.cmd == "remove-splash":
             client.file_delete("2:/LOGO/LOGO2C53T.jpg")
             print("Removed 2:/LOGO/LOGO2C53T.jpg")
+        elif args.cmd == "screenshot":
+            cmd_screenshot(client, args.out)
+        elif args.cmd == "set-theme":
+            cmd_set_theme(client, args.theme, save=args.save)
         elif args.cmd == "reset":
             client.reset()
             print("Software RESET sent!")
